@@ -2,6 +2,8 @@
 
 Host-agnostic Ansible roles for use with CTSC infrastructure (servers, VMs, etc).
 
+Please note that these roles have only been tested on Ubuntu 22 and Ubuntu 24.
+
 ## Roles
 
 | Role                                               | Description                                                                     |
@@ -10,6 +12,7 @@ Host-agnostic Ansible roles for use with CTSC infrastructure (servers, VMs, etc)
 | [`conda`](roles/conda)                             | Install a system-wide Miniconda for a multi-user environment                    |
 | [`docker`](roles/docker)                           | Install Docker Engine and (optionally) fix ufw for containers                   |
 | [`fail2ban`](roles/fail2ban)                       | Install and enable fail2ban with distro defaults                                |
+| [`tenable`](roles/tenable)                         | Install the Tenable Nessus Agent and link it to a Tenable server                |
 | [`ufw`](roles/ufw)                                 | Install UFW and apply an allowlist                                              |
 | [`unattended_upgrades`](roles/unattended_upgrades) | Configure unattended-upgrades and periodic APT timers                           |
 | [`xrdp`](roles/xrdp)                               | Install Xfce and xrdp for remote desktop access                                 |
@@ -60,6 +63,7 @@ molecule test -s certbot
 molecule test -s conda
 molecule test -s docker
 molecule test -s fail2ban
+molecule test -s tenable
 molecule test -s ufw
 molecule test -s unattended_upgrades
 molecule test -s xrdp
