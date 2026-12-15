@@ -1,0 +1,12 @@
+---
+# Install only: linking needs a real linking key, and the tests shouldn't
+# depend on one (or register throwaway agents with a Tenable account).
+- name: Converge
+  hosts: all
+  become: true
+  tasks:
+    - name: Include ctsc.sys.tenable
+      ansible.builtin.include_role:
+        name: ctsc.sys.tenable
+      vars:
+        tenable_link: false

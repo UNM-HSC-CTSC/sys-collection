@@ -1,0 +1,40 @@
+---
+- name: Verify
+  hosts: all
+  become: true
+  tasks:
+    - name: Gather package facts
+      ansible.builtin.package_facts:
+
+    - name: Verify the Nessus Agent package is installed
+      ansible.builtin.assert:
+        that: "'nessusagent' in ansible_facts.packages"
+        fail_msg: nessusagent is not installed
+
+    - name: Verify the downloaded package was cleaned up
+      ansible.builtin.stat:
+        path: /tmp/NessusAgent.deb
+      register: tenable_deb_leftover
+
+    - name: Assert the package file was removed
+      ansible.builtin.assert:
+        that: not tenable_deb_leftover.stat.exists
+        fail_msg: Nessus Agent package was left behind at /tmp/NessusAgent.deb
+
+    - name: Gather service facts
+      ansible.builtin.service_facts:
+
+    - name: Verify nessusagent service is active
+      ansible.builtin.assert:
+        that: ansible_facts.services['nessusagent.service'].state == 'running'
+        fail_msg: "nessusagent.service is not running:\n{{ ansible_facts.services['nessusagent.service'] }}"
+
+    - name: Run nessuscli to confirm the install actually works
+      ansible.builtin.command: /opt/nessus_agent/sbin/nessuscli -v
+      register: tenable_nessuscli_version
+      changed_when: false
+
+    - name: Assert nessuscli reported a version
+      ansible.builtin.assert:
+        that: "'Nessus Agent' in tenable_nessuscli_version.stdout"
+        fail_msg: "nessuscli -v did not report a version:\n{{ tenable_nessuscli_version.stdout }}"
