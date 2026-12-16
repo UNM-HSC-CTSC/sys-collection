@@ -52,6 +52,7 @@ ansible-galaxy collection install -r requirements.yml --force
 ```shell
 uv venv && source .venv/bin/activate
 uv pip sync requirements.txt
+ansible-galaxy collection install -r requirements.yml 
 ```
 
 (any other `requirements.txt`-compatible tool works too, e.g. `pip install -r requirements.txt`)
