@@ -53,6 +53,8 @@ ansible-galaxy collection install -r requirements.yml --force
 uv venv && source .venv/bin/activate
 uv pip sync requirements.txt
 ansible-galaxy collection install -r requirements.yml 
+# if using docker in a rootless context
+export DOCKER_HOST=unix://$XDG_RUNTIME_DIR/docker.sock
 ```
 
 (any other `requirements.txt`-compatible tool works too, e.g. `pip install -r requirements.txt`)
