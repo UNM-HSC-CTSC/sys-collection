@@ -1,0 +1,55 @@
+---
+- name: Verify
+  hosts: all
+  become: true
+  tasks:
+    - name: Gather service facts
+      ansible.builtin.service_facts:
+
+    - name: Verify the SplunkForwarder service is running and enabled
+      ansible.builtin.assert:
+        that:
+          - ansible_facts.services['SplunkForwarder.service'].state == 'running'
+          - ansible_facts.services['SplunkForwarder.service'].status == 'enabled'
+        fail_msg: "SplunkForwarder.service is not running/enabled:\n{{ ansible_facts.services['SplunkForwarder.service'] }}"
+
+    - name: Run splunk version
+      ansible.builtin.command: /opt/splunkforwarder/bin/splunk version
+      register: splunk_version
+      changed_when: false
+
+    - name: Assert the forwarder reports the expected version
+      ansible.builtin.assert:
+        that: "'Splunk Universal Forwarder 10.0.9 ' in splunk_version.stdout"
+        fail_msg: "Unexpected splunk version output:\n{{ splunk_version.stdout }}"
+
+    - name: Read deploymentclient.conf
+      ansible.builtin.slurp:
+        src: /opt/splunkforwarder/etc/system/local/deploymentclient.conf
+      register: splunk_deploymentclient
+
+    - name: Assert the deployment server is configured
+      ansible.builtin.assert:
+        that: "'targetUri = deploy.invalid:8089' in (splunk_deploymentclient.content | b64decode)"
+        fail_msg: "deploymentclient.conf has no targetUri:\n{{ splunk_deploymentclient.content | b64decode }}"
+
+    - name: Check user-seed.conf and the download were cleaned up
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      register: splunk_leftovers
+      loop:
+        - /opt/splunkforwarder/etc/system/local/user-seed.conf
+        - /tmp/splunkforwarder.tgz
+
+    - name: Assert nothing was left behind
+      ansible.builtin.assert:
+        that: not item.stat.exists
+        fail_msg: "{{ item.item }} was left behind"
+      loop: "{{ splunk_leftovers.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+
+    - name: Check the admin password from user-seed.conf works
+      ansible.builtin.command: >-
+        /opt/splunkforwarder/bin/splunk login -auth admin:molecule-test-password
+      changed_when: false

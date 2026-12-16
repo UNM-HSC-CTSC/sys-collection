@@ -1,0 +1,133 @@
+---
+# The admin password and deployment server are written to Splunk's config
+# files rather than passed on the command line, where they'd show up in ps.
+# see: https://docs.splunk.com/Documentation/Forwarder/latest/Forwarder/Installanixuniversalforwarder
+
+- name: Check required variables are set
+  ansible.builtin.assert:
+    that:
+      - splunk_admin_password | length >= 8
+      - splunk_forwarder_version is match('^[0-9]+(\.[0-9]+)*$')
+      - splunk_deployment_server is match('^[^:]+:[0-9]+$')
+    fail_msg: >-
+      splunk_admin_password must be at least 8 characters, splunk_forwarder_version
+      must be a version number (got {{ splunk_forwarder_version }}) and
+      splunk_deployment_server must be host:port (got {{ splunk_deployment_server }}).
+    quiet: true
+
+- name: Read the installed forwarder version
+  ansible.builtin.command: grep -oP '(?<=^VERSION=)\S+' /opt/splunkforwarder/etc/splunk.version
+  register: splunk_installed_version
+  changed_when: false
+  failed_when: splunk_installed_version.rc not in [0, 1, 2]
+
+- name: Set installed version facts
+  ansible.builtin.set_fact:
+    splunk_installed: "{{ splunk_installed_version.rc == 0 }}"
+    splunk_needs_install: >-
+      {{ splunk_installed_version.rc != 0
+      or splunk_installed_version.stdout != splunk_forwarder_version }}
+
+- name: Refuse to downgrade the forwarder
+  ansible.builtin.assert:
+    that: splunk_installed_version.stdout is version(splunk_forwarder_version, '<=')
+    fail_msg: >-
+      Installed forwarder {{ splunk_installed_version.stdout }} is newer than
+      splunk_forwarder_version {{ splunk_forwarder_version }}; not downgrading.
+    quiet: true
+  when: splunk_installed
+
+- name: Download and extract the forwarder
+  when: splunk_needs_install
+  block:
+    - name: Download the forwarder
+      ansible.builtin.get_url:
+        url: "{{ splunk_forwarder_url }}"
+        dest: "{{ splunk_forwarder_tgz_dest }}"
+        checksum: "{{ splunk_forwarder_checksum | default(omit, true) }}"
+        mode: "0644"
+
+    - name: Stop the forwarder before upgrading it
+      ansible.builtin.command: /opt/splunkforwarder/bin/splunk stop
+      changed_when: true
+      when: splunk_installed
+
+    - name: Extract the forwarder into /opt
+      ansible.builtin.unarchive:
+        src: "{{ splunk_forwarder_tgz_dest }}"
+        dest: /opt
+        remote_src: true
+        owner: root
+        group: root
+
+  always:
+    - name: Remove the forwarder download
+      ansible.builtin.file:
+        path: "{{ splunk_forwarder_tgz_dest }}"
+        state: absent
+
+- name: Check the extracted forwarder is the target version
+  ansible.builtin.command: grep -oP '(?<=^VERSION=)\S+' /opt/splunkforwarder/etc/splunk.version
+  register: splunk_extracted_version
+  changed_when: false
+  failed_when: splunk_extracted_version.stdout != splunk_forwarder_version
+
+# Splunk reads user-seed.conf on first start, creates the admin account from it
+# (in etc/passwd) and deletes it, so the password never hits the command line.
+- name: Seed the admin password
+  ansible.builtin.copy:
+    dest: /opt/splunkforwarder/etc/system/local/user-seed.conf
+    content: |
+      [user_info]
+      USERNAME = admin
+      PASSWORD = {{ splunk_admin_password }}
+    owner: root
+    group: root
+    mode: "0600"
+    force: false
+  no_log: true
+  when: not splunk_installed
+
+- name: Point the forwarder at the deployment server
+  ansible.builtin.template:
+    src: deploymentclient.conf.j2
+    dest: /opt/splunkforwarder/etc/system/local/deploymentclient.conf
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Restart Splunk forwarder
+
+- name: Enable the forwarder at boot
+  ansible.builtin.command:
+    argv:
+      - /opt/splunkforwarder/bin/splunk
+      - enable
+      - boot-start
+      - -user
+      - root
+      - -systemd-managed
+      - "{{ '1' if splunk_systemd_managed else '0' }}"
+      - --accept-license
+      - --answer-yes
+      - --no-prompt
+    creates: "{{ '/etc/systemd/system/SplunkForwarder.service' if splunk_systemd_managed else '/etc/init.d/splunk' }}"
+
+- name: Start the upgraded forwarder
+  ansible.builtin.command: /opt/splunkforwarder/bin/splunk start --accept-license --answer-yes --no-prompt
+  changed_when: true
+  when: splunk_installed and splunk_needs_install
+
+- name: Ensure the forwarder service is running and enabled
+  ansible.builtin.service:
+    name: "{{ 'SplunkForwarder' if splunk_systemd_managed else 'splunk' }}"
+    state: started
+    enabled: true
+
+- name: Check the running forwarder reports the target version
+  ansible.builtin.command: /opt/splunkforwarder/bin/splunk version
+  register: splunk_running_version
+  changed_when: false
+  failed_when: >-
+    splunk_running_version.rc != 0
+    or ('Splunk Universal Forwarder ' ~ splunk_forwarder_version ~ ' ')
+    not in splunk_running_version.stdout

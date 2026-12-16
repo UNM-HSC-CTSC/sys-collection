@@ -1,0 +1,5 @@
+---
+- name: Restart Splunk forwarder
+  ansible.builtin.service:
+    name: "{{ 'SplunkForwarder' if splunk_systemd_managed else 'splunk' }}"
+    state: restarted
