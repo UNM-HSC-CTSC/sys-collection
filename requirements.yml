@@ -3,3 +3,5 @@ collections:
   - name: community.general
     version: ">=12.0.0"
   - name: community.docker
+  - name: ansible.posix
+    version: ">=2.0.0"
