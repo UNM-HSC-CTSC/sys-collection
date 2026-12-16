@@ -1,0 +1,33 @@
+---
+# Tenable server the agent links to, as host:port. The default is Tenable
+# Vulnerability Management (cloud); point it at a Tenable Nessus Manager or
+# Tenable Security Center instance instead if that is what you use.
+tenable_server: "sensor.cloud.tenable.com:443"
+
+# Whether to link the agent to tenable_server after installing it. Set to
+# false to only install the agent (e.g. to link it by hand later); the
+# molecule scenario does this so the tests don't need a real linking key.
+tenable_link: true
+
+# Linking key for the agent (Settings > Sensors > Linked Agents in Tenable
+# Vulnerability Management). Required when tenable_link is true -- store it in
+# vault rather than plain inventory.
+tenable_license_key: ""
+
+# Agent groups to join when the agent is first linked. Each must already exist
+# on the server. Only applied at link time: changing this list on an agent
+# that's already linked does not move it between groups.
+tenable_groups:
+  - Default
+
+# Nessus Agent .deb download URL. Defaults to the latest release for the
+# host's architecture from Tenable's downloads API -- override to pin a
+# specific version or to install from a local mirror. Only used when the agent
+# isn't installed yet; once linked, the agent updates itself from the server.
+tenable_agent_deb_url: >-
+  https://www.tenable.com/downloads/api/v2/pages/nessus-agents/files/NessusAgent-latest-{{
+  'ubuntu1804_aarch64' if ansible_facts['architecture'] == 'aarch64' else 'ubuntu1604_amd64' }}.deb
+
+# Local path the .deb is downloaded to before being installed (removed
+# afterwards).
+tenable_agent_deb_dest: /tmp/NessusAgent.deb

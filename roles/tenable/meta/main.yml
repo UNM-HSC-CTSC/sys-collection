@@ -1,0 +1,17 @@
+---
+galaxy_info:
+  role_name: tenable
+  description: Install the Tenable Nessus Agent and link it to a Tenable server
+  license: MIT
+  min_ansible_version: "2.18"
+  platforms:
+    - name: Ubuntu
+      versions:
+        - all
+  galaxy_tags:
+    - tenable
+    - nessus
+    - security
+  author: "Jack Ringer"
+
+dependencies: []

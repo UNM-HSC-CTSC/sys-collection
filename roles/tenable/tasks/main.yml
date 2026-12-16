@@ -1,0 +1,85 @@
+---
+# see: https://docs.tenable.com/nessus-agent/Content/InstallNessusAgentsLinux.htm
+
+- name: Check required variables are set
+  ansible.builtin.assert:
+    that:
+      - tenable_license_key | length > 0
+      - tenable_server is match('^[^:]+:[0-9]+$')
+      - tenable_groups | length > 0
+    fail_msg: >-
+      tenable_license_key must be set, tenable_server must be host:port
+      (got {{ tenable_server }}) and tenable_groups must be a non-empty list.
+    quiet: true
+  when: tenable_link
+
+- name: Check if the Nessus Agent is already installed
+  ansible.builtin.stat:
+    path: /opt/nessus_agent/sbin/nessuscli
+  register: tenable_nessuscli
+
+- name: Download and install the Nessus Agent
+  when: not tenable_nessuscli.stat.exists
+  block:
+    - name: Download the Nessus Agent package
+      ansible.builtin.get_url:
+        url: "{{ tenable_agent_deb_url }}"
+        dest: "{{ tenable_agent_deb_dest }}"
+        mode: "0644"
+
+    - name: Install the Nessus Agent package
+      ansible.builtin.apt:
+        deb: "{{ tenable_agent_deb_dest }}"
+
+  always:
+    - name: Remove the Nessus Agent package file
+      ansible.builtin.file:
+        path: "{{ tenable_agent_deb_dest }}"
+        state: absent
+
+- name: Ensure the Nessus Agent service is running and enabled
+  ansible.builtin.service:
+    name: nessusagent
+    state: started
+    enabled: true
+
+- name: Link the agent
+  when: tenable_link
+  block:
+    - name: Check the agent's link status
+      ansible.builtin.command: /opt/nessus_agent/sbin/nessuscli agent status
+      register: tenable_agent_status
+      changed_when: false
+      failed_when: false
+
+    # "Linked to: None" when unlinked; anything else is some other server, which
+    # has to be unlinked before the agent can link to tenable_server.
+    - name: Unlink the agent from a different server
+      ansible.builtin.command: /opt/nessus_agent/sbin/nessuscli agent unlink
+      changed_when: true
+      when:
+        - "'Linked to: ' in tenable_agent_status.stdout"
+        - "'Linked to: None' not in tenable_agent_status.stdout"
+        - "('Linked to: ' ~ tenable_server) not in tenable_agent_status.stdout"
+
+    - name: Link the agent to the Tenable server
+      ansible.builtin.command:
+        argv:
+          - /opt/nessus_agent/sbin/nessuscli
+          - agent
+          - link
+          - "--key={{ tenable_license_key }}"
+          - "--host={{ tenable_server.rsplit(':', 1)[0] }}"
+          - "--port={{ tenable_server.rsplit(':', 1)[1] }}"
+          - "--groups={{ tenable_groups | join(',') }}"
+      register: tenable_agent_link
+      changed_when: true
+      failed_when: false
+      # keeps the key out of the log; failures are reported by the next task
+      no_log: true
+      when: "('Linked to: ' ~ tenable_server) not in tenable_agent_status.stdout"
+
+    - name: Check the agent linked successfully
+      ansible.builtin.fail:
+        msg: "nessuscli agent link failed:\n{{ tenable_agent_link.stdout }}\n{{ tenable_agent_link.stderr }}"
+      when: tenable_agent_link.rc | default(0) != 0
