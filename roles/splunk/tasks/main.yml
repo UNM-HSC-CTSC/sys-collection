@@ -97,25 +97,60 @@
     mode: "0644"
   notify: Restart Splunk forwarder
 
-- name: Enable the forwarder at boot
-  ansible.builtin.command:
-    argv:
-      - /opt/splunkforwarder/bin/splunk
-      - enable
-      - boot-start
-      - -user
-      - root
-      - -systemd-managed
-      - "{{ '1' if splunk_systemd_managed else '0' }}"
-      - --accept-license
-      - --answer-yes
-      - --no-prompt
-    creates: "{{ '/etc/systemd/system/SplunkForwarder.service' if splunk_systemd_managed else '/etc/init.d/splunk' }}"
-
-- name: Start the upgraded forwarder
+# Per Splunk's install docs, the first start after a fresh install or upgrade
+# accepts the license, runs first-time setup / migration and consumes
+# user-seed.conf. This has to happen before "enable boot-start": run on a
+# never-started install, boot-start triggers first-time setup itself, which
+# writes the unit file and then fails (rc 4) because that file now exists.
+- name: Start the forwarder to run first-time setup
   ansible.builtin.command: /opt/splunkforwarder/bin/splunk start --accept-license --answer-yes --no-prompt
   changed_when: true
-  when: splunk_installed and splunk_needs_install
+  when: splunk_needs_install
+
+- name: Check whether boot-start is already enabled
+  ansible.builtin.stat:
+    path: "{{ '/etc/systemd/system/SplunkForwarder.service' if splunk_systemd_managed else '/etc/init.d/splunk' }}"
+  register: splunk_boot_start_unit
+
+# Since 10.x, the first start as root sets up boot-start on its own: it writes
+# the unit to /usr/lib/systemd/system and symlinks it into /etc/systemd/system.
+# systemd treats that as a "linked" unit and refuses to enable it ("Refusing
+# to operate on alias name or linked unit file"), and "enable boot-start"
+# refuses to overwrite it (rc 4). So whenever the unit is missing or is such a
+# symlink, replace it: "disable boot-start" removes Splunk's setup (and is a
+# no-op returning 0 if there is none), then "enable boot-start" writes a
+# regular unit (or init script) with our settings. splunkd must be stopped
+# first so the service manager owns the process it then starts.
+- name: Enable the forwarder at boot
+  when: not splunk_boot_start_unit.stat.exists or splunk_boot_start_unit.stat.islnk
+  block:
+    - name: Stop the forwarder before handing it to the service manager
+      ansible.builtin.command: /opt/splunkforwarder/bin/splunk stop
+      changed_when: true
+
+    - name: Remove the boot-start setup Splunk created on first start
+      ansible.builtin.command: /opt/splunkforwarder/bin/splunk disable boot-start
+      changed_when: true
+
+    - name: Enable boot-start
+      ansible.builtin.command:
+        argv:
+          - /opt/splunkforwarder/bin/splunk
+          - enable
+          - boot-start
+          - -user
+          - root
+          - -systemd-managed
+          - "{{ '1' if splunk_systemd_managed else '0' }}"
+          - --accept-license
+          - --answer-yes
+          - --no-prompt
+      changed_when: true
+
+    - name: Reload systemd to pick up the new unit
+      ansible.builtin.systemd_service:
+        daemon_reload: true
+      when: splunk_systemd_managed
 
 - name: Ensure the forwarder service is running and enabled
   ansible.builtin.service:
