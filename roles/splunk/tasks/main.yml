@@ -90,7 +90,7 @@
 - name: Read the account boot-start runs the forwarder as
   ansible.builtin.command:
     argv: "{{ ['grep', '-hE', '^(User|Group)=', '/etc/systemd/system/SplunkForwarder.service']
-      if splunk_systemd_managed else
+      if splunk_systemd_managed | bool else
       ['grep', '-h', '^SPLUNK_OS_USER=', '/opt/splunkforwarder/etc/splunk-launch.conf'] }}"
   register: splunk_boot_start_account
   changed_when: false
@@ -104,14 +104,14 @@
 # ("linked unit file") and "enable boot-start" refuses to overwrite (rc 4).
 - name: Decide whether to (re)install and redo boot-start
   vars:
-    splunk_boot_start_stat: "{{ splunk_systemd_unit if splunk_systemd_managed else splunk_init_script }}"
+    splunk_boot_start_stat: "{{ splunk_systemd_unit if splunk_systemd_managed | bool else splunk_init_script }}"
   ansible.builtin.set_fact:
     splunk_reconfigure: >-
       {{ splunk_needs_install
       or not splunk_boot_start_stat.stat.exists
       or splunk_boot_start_stat.stat.islnk
       or splunk_boot_start_account.stdout_lines != (
-        ['User=' ~ splunk_user, 'Group=' ~ splunk_group] if splunk_systemd_managed
+        ['User=' ~ splunk_user, 'Group=' ~ splunk_group] if splunk_systemd_managed | bool
         else ['SPLUNK_OS_USER=' ~ splunk_user]) }}
 
 - name: Stop, extract and hand over the forwarder
@@ -276,7 +276,7 @@
           - -group
           - "{{ splunk_group }}"
           - -systemd-managed
-          - "{{ '1' if splunk_systemd_managed else '0' }}"
+          - "{{ '1' if splunk_systemd_managed | bool else '0' }}"
           - --accept-license
           - --answer-yes
           - --no-prompt
@@ -285,11 +285,11 @@
     - name: Reload systemd to pick up the new unit
       ansible.builtin.systemd_service:
         daemon_reload: true
-      when: splunk_systemd_managed
+      when: splunk_systemd_managed | bool
 
 - name: Ensure the forwarder service is running and enabled
   ansible.builtin.service:
-    name: "{{ 'SplunkForwarder' if splunk_systemd_managed else 'splunk' }}"
+    name: "{{ 'SplunkForwarder' if splunk_systemd_managed | bool else 'splunk' }}"
     state: started
     enabled: true
 
