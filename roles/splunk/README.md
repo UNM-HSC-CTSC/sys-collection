@@ -12,6 +12,14 @@ on Ubuntu and points it at a deployment server:
   `etc/system/local/deploymentclient.conf` (the same file `splunk set
   deploy-poll` writes), so changing `splunk_deployment_server` later updates it
   and restarts the forwarder.
+- splunkd runs as a dedicated non-root user and group (`splunkfwd` by
+  default; see `splunk_user` / `splunk_group`), per Splunk's
+  [least-privileged user](https://help.splunk.com/en/splunk-cloud-platform/forward-and-process-data/universal-forwarder-manual/10.6/install-the-universal-forwarder/install-a-nix-universal-forwarder)
+  guidance, and owns `/opt/splunkforwarder`. The user and group are created
+  if missing; existing ones are used as they are. Splunk's unit grants it
+  `CAP_DAC_READ_SEARCH`, so it can still read any file on the host (e.g.
+  logs under `/var/log`) without being root. An install that runs as another
+  account (e.g. root, from an earlier version of this role) is moved over.
 - splunkd runs under a native systemd unit (`SplunkForwarder.service`) by
   default instead of a SysV init script; see `splunk_systemd_managed`.
 
@@ -24,12 +32,23 @@ installs or upgrades to `splunk_forwarder_version`. If a newer version is
 installed it fails rather than downgrade. After it runs, it checks that
 `splunk version` reports `splunk_forwarder_version`.
 
+Run the `splunk` CLI as the forwarder's user (`sudo -u splunkfwd …`), not as
+root, and start/stop it with `systemctl`. The forwarder's user owns
+`/opt/splunkforwarder`, including `bin/` (Splunk requires this: splunkd won't
+start without write access there, and Splunk chowns the whole tree back on
+every start), so it can change any program in it. Running those programs as
+root would let a compromised forwarder, or anything the deployment server
+pushes to it, become root. The role itself only runs `splunk` as root for
+`enable`/`disable boot-start` while installing, upgrading or changing
+`splunk_user`/`splunk_group`. With `splunk_systemd_managed: false`, the init
+script runs `splunk` as root at every boot, so prefer the systemd default.
+
 To check a forwarder by hand:
 
 ```shell
 systemctl status SplunkForwarder
-sudo /opt/splunkforwarder/bin/splunk version
-sudo /opt/splunkforwarder/bin/splunk show deploy-poll -auth admin:<password>
+sudo -u splunkfwd /opt/splunkforwarder/bin/splunk version
+sudo -u splunkfwd /opt/splunkforwarder/bin/splunk show deploy-poll -auth admin:<password>
 sudo tail /opt/splunkforwarder/var/log/splunk/splunkd.log  # look for DC:PhonehomeThread / DeploymentClient
 ```
 
@@ -44,7 +63,9 @@ sudo tail /opt/splunkforwarder/var/log/splunk/splunkd.log  # look for DC:Phoneho
 | `splunk_forwarder_checksum` | `""`                                         | Optional `get_url` checksum, e.g. `sha512:<digest>`. Empty skips the check.                       |
 | `splunk_forwarder_tgz_dest` | `/tmp/splunkforwarder.tgz`                   | Local path the `.tgz` is downloaded to before extracting (removed afterwards).                    |
 | `splunk_deployment_server`  | _(none, required)_                           | Deployment server to poll, as `host:port`.                                                        |
-| `splunk_systemd_managed`    | `true`                                       | Use a systemd unit (`SplunkForwarder`) rather than an init script (`splunk`). First install only. |
+| `splunk_user`               | `splunkfwd`                                  | User splunkd runs as and that owns `/opt/splunkforwarder`. Created if missing.                    |
+| `splunk_group`              | `splunkfwd`                                  | Group splunkd runs as and that owns `/opt/splunkforwarder`. Created if missing.                   |
+| `splunk_systemd_managed`    | `true`                                       | Use a systemd unit (`SplunkForwarder`) rather than an init script (`splunk`), which runs `splunk` as root at boot. |
 
 ## Example
 
@@ -63,7 +84,7 @@ sudo tail /opt/splunkforwarder/var/log/splunk/splunkd.log  # look for DC:Phoneho
 The molecule scenario sets `splunk_deployment_server` to `deploy.invalid:8089`
 (a reserved name that never resolves), so it never registers with a real
 deployment server or gets pushed a real `outputs.conf`. It checks the install, service, version,
-config and admin password, but not that data is forwarded. It downloads the
+config, admin password and that splunkd runs as `splunkfwd`, but not that data is forwarded. It downloads the
 forwarder from `download.splunk.com`.
 
 ```shell

@@ -13,8 +13,30 @@
           - ansible_facts.services['SplunkForwarder.service'].status == 'enabled'
         fail_msg: "SplunkForwarder.service is not running/enabled:\n{{ ansible_facts.services['SplunkForwarder.service'] }}"
 
+    - name: Read the account splunkd runs as
+      ansible.builtin.command: ps -C splunkd -o user:32=,group:32=
+      register: splunk_procs
+      changed_when: false
+
+    - name: Assert splunkd runs as splunkfwd, not root
+      ansible.builtin.assert:
+        that:
+          - splunk_procs.stdout_lines | length > 0
+          - splunk_procs.stdout_lines | map('split') | map('join', ':') | unique == ['splunkfwd:splunkfwd']
+        fail_msg: "splunkd processes are not all splunkfwd:splunkfwd:\n{{ splunk_procs.stdout }}"
+
+    - name: Check ownership of $SPLUNK_HOME
+      ansible.builtin.command: find /opt/splunkforwarder ( ! -user splunkfwd -o ! -group splunkfwd ) -print -quit
+      register: splunk_foreign_files
+      changed_when: false
+
+    - name: Assert all of $SPLUNK_HOME is owned by splunkfwd
+      ansible.builtin.assert:
+        that: splunk_foreign_files.stdout == ''
+        fail_msg: "Not owned by splunkfwd:splunkfwd: {{ splunk_foreign_files.stdout }}"
+
     - name: Run splunk version
-      ansible.builtin.command: /opt/splunkforwarder/bin/splunk version
+      ansible.builtin.command: runuser -u splunkfwd -- /opt/splunkforwarder/bin/splunk version
       register: splunk_version
       changed_when: false
 
@@ -51,5 +73,5 @@
 
     - name: Check the admin password from user-seed.conf works
       ansible.builtin.command: >-
-        /opt/splunkforwarder/bin/splunk login -auth admin:molecule-test-password
+        runuser -u splunkfwd -- /opt/splunkforwarder/bin/splunk login -auth admin:molecule-test-password
       changed_when: false

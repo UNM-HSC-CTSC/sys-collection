@@ -34,8 +34,17 @@ splunk_admin_password: ""
 # forwards nothing.
 splunk_deployment_server: ""
 
+# Non-root user and group splunkd runs as, following Splunk's "least
+# privileged user" guidance. $SPLUNK_HOME is owned by them. Either is created
+# (as a system account with no login shell) if missing; an existing user or
+# group is used as-is. Changing these on an existing install moves it over:
+# ownership and boot-start are redone for the new user/group.
+splunk_user: splunkfwd
+splunk_group: splunkfwd
+
 # Manage splunkd with a native systemd unit (SplunkForwarder.service) rather
-# than a SysV init script (/etc/init.d/splunk). Only
-# applied when boot-start is first enabled; switching an existing install
-# means running "splunk disable boot-start" on it first.
+# than a SysV init script (/etc/init.d/splunk). Changing it on an existing
+# install switches it over. The init script runs the splunk CLI as root at
+# every boot (splunkd then drops to splunk_user), so keep the systemd default
+# unless the host has no systemd.
 splunk_systemd_managed: true
