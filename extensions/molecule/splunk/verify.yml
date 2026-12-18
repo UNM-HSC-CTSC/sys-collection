@@ -1,0 +1,57 @@
+---
+- name: Verify
+  hosts: all
+  become: true
+  tasks:
+    - name: Check the forwarder
+      ansible.builtin.include_tasks: tasks/check.yml
+      vars:
+        splunk_check_systemd: "{{ splunk_systemd_managed | default(true) }}"
+
+    - name: Check the user was left as the site provisioned it
+      ansible.builtin.getent:
+        database: passwd
+        key: svcsplunk
+      when: inventory_hostname == 'ubuntu2404-initd'
+
+    - name: Assert the existing user's home and shell are unchanged
+      ansible.builtin.assert:
+        that:
+          - ansible_facts.getent_passwd.svcsplunk[4] == '/home/svcsplunk'
+          - ansible_facts.getent_passwd.svcsplunk[5] == '/bin/bash'
+        fail_msg: "svcsplunk was changed: {{ ansible_facts.getent_passwd.svcsplunk }}"
+      when: inventory_hostname == 'ubuntu2404-initd'
+
+# Under the init script splunkd keeps splunk_user's primary group, so the
+# role must refuse an existing user whose primary group isn't splunk_group,
+# before it changes anything (here: before creating the missing group).
+- name: Verify the init script refuses a splunk_group that isn't the user's primary group
+  hosts: ubuntu2404-initd
+  become: true
+  tasks:
+    - name: Run the role with a splunk_group that isn't svcsplunk's primary group
+      block:
+        - name: Include ctsc.sys.splunk
+          ansible.builtin.include_role:
+            name: ctsc.sys.splunk
+          vars:
+            splunk_admin_password: molecule-test-password
+            splunk_deployment_server: deploy.invalid:8089
+            splunk_group: splunk-not-primary
+
+        - name: Fail, as the role should have
+          ansible.builtin.fail:
+            msg: The role accepted a splunk_group that isn't svcsplunk's primary group.
+      rescue:
+        - name: Look up the group the role was given
+          ansible.builtin.getent:
+            database: group
+            key: splunk-not-primary
+            fail_key: false
+
+        - name: Assert the role failed at the primary-group check, before creating the group
+          ansible.builtin.assert:
+            that:
+              - ansible_failed_task.name is search('primary group is splunk_group')
+              - ansible_facts.getent_group['splunk-not-primary'] is none
+            fail_msg: "Failed at {{ ansible_failed_task.name }} instead: {{ ansible_failed_result.msg | default('') }}"

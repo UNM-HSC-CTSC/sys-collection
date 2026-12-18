@@ -12,6 +12,7 @@ Please note that these roles have only been tested on Ubuntu 22 and Ubuntu 24.
 | [`conda`](roles/conda)                             | Install a system-wide Miniconda for a multi-user environment                    |
 | [`docker`](roles/docker)                           | Install Docker Engine and (optionally) fix ufw for containers                   |
 | [`fail2ban`](roles/fail2ban)                       | Install and enable fail2ban with distro defaults                                |
+| [`splunk`](roles/splunk)                           | Install the Splunk Universal Forwarder and point it at a deployment server      |
 | [`tenable`](roles/tenable)                         | Install the Tenable Nessus Agent and link it to a Tenable server                |
 | [`ufw`](roles/ufw)                                 | Install UFW and apply an allowlist                                              |
 | [`unattended_upgrades`](roles/unattended_upgrades) | Configure unattended-upgrades and periodic APT timers                           |
@@ -66,6 +67,7 @@ molecule test -s certbot
 molecule test -s conda
 molecule test -s docker
 molecule test -s fail2ban
+molecule test -s splunk
 molecule test -s tenable
 molecule test -s ufw
 molecule test -s unattended_upgrades

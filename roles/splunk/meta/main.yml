@@ -1,0 +1,17 @@
+---
+galaxy_info:
+  role_name: splunk
+  description: Install the Splunk Universal Forwarder and point it at a deployment server
+  license: MIT
+  min_ansible_version: "2.18"
+  platforms:
+    - name: Ubuntu
+      versions:
+        - all
+  galaxy_tags:
+    - splunk
+    - logging
+    - security
+  author: "Jack Ringer"
+
+dependencies: []

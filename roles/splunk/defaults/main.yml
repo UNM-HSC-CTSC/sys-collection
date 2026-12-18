@@ -1,0 +1,52 @@
+---
+# Universal Forwarder version to install, and the build hash Splunk puts in
+# its download filenames (both are on the release's download page). The role
+# installs this version, upgrades an older install to it, and refuses to
+# downgrade a newer one.
+splunk_forwarder_version: "10.0.9"
+splunk_forwarder_build: "580016365a30"
+
+# .tgz download URL. Defaults to Splunk's public download server; override
+# to use a local mirror. Only the x86_64 build is assumed here -- override
+# this on other architectures.
+splunk_forwarder_url: >-
+  https://download.splunk.com/products/universalforwarder/releases/{{
+  splunk_forwarder_version }}/linux/splunkforwarder-{{ splunk_forwarder_version
+  }}-{{ splunk_forwarder_build }}-linux-amd64.tgz
+
+# Optional checksum for the download, in ansible.builtin.get_url's format:
+# "sha512:<hex digest>", or "sha512:<url of a checksum file>". Empty skips
+# the check (TLS is still verified either way).
+splunk_forwarder_checksum: ""
+
+# Local path the .tgz is downloaded to before extracting (removed afterwards).
+splunk_forwarder_tgz_dest: /tmp/splunkforwarder.tgz
+
+# Password for the forwarder's local "admin" account. Required. Only used on
+# the first install (Splunk consumes it from user-seed.conf on first start);
+# changing it afterwards does not change an existing install's password.
+# Store it in vault rather than plain inventory.
+splunk_admin_password: ""
+
+# Deployment server the forwarder polls for its configuration (where to send
+# data, which logs to collect), as host:port, e.g. "deploy.example.com:8089".
+# Required. Without a reachable deployment server the forwarder runs but
+# forwards nothing.
+splunk_deployment_server: ""
+
+# Non-root user and group splunkd runs as, following Splunk's "least
+# privileged user" guidance. $SPLUNK_HOME is owned by them. Either is created
+# (as a system account with no login shell) if missing; an existing user or
+# group is used as-is. Changing these on an existing install moves it over:
+# ownership and boot-start are redone for the new user/group.
+splunk_user: splunkfwd
+splunk_group: splunkfwd
+
+# Manage splunkd with a native systemd unit (SplunkForwarder.service) rather
+# than a SysV init script (/etc/init.d/splunk). Changing it on an existing
+# install switches it over. The init script runs the splunk CLI as root at
+# every boot (splunkd then drops to splunk_user), so keep the systemd default
+# unless the host has no systemd. Under the init script splunkd runs with
+# splunk_user's primary group, so an existing splunk_user's primary group
+# must be splunk_group (the role checks this before changing anything).
+splunk_systemd_managed: true

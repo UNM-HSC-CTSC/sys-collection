@@ -1,0 +1,334 @@
+---
+# The admin password and deployment server are written to Splunk's config
+# files rather than passed on the command line, where they'd show up in ps.
+# see: https://docs.splunk.com/Documentation/Forwarder/latest/Forwarder/Installanixuniversalforwarder
+
+- name: Check required variables are set
+  ansible.builtin.assert:
+    that:
+      - splunk_admin_password | length >= 8
+      - splunk_forwarder_version is match('^[0-9]+(\.[0-9]+)*$')
+      - splunk_deployment_server is match('^[^:]+:[0-9]+$')
+      - splunk_user | length > 0
+      - splunk_group | length > 0
+    fail_msg: >-
+      splunk_admin_password must be at least 8 characters, splunk_forwarder_version
+      must be a version number (got {{ splunk_forwarder_version }}),
+      splunk_deployment_server must be host:port (got {{ splunk_deployment_server }})
+      and splunk_user / splunk_group must be set.
+    quiet: true
+
+# splunkd runs as this least-privileged account rather than root. An existing
+# group/user is left as it is (the group module changes nothing on a group
+# that exists, and the user is only created if missing), so sites that
+# already provision the account keep their own settings for it.
+- name: Look up the forwarder's user
+  ansible.builtin.getent:
+    database: passwd
+    key: "{{ splunk_user }}"
+    fail_key: false
+
+- name: Look up the forwarder's group
+  ansible.builtin.getent:
+    database: group
+    key: "{{ splunk_group }}"
+    fail_key: false
+
+# Under the init script, splunkd setuid()s to SPLUNK_OS_USER and keeps that
+# user's primary group: there is no equivalent of the unit's Group=. So
+# splunk_group only takes effect if it is the user's primary group; otherwise
+# splunkd runs as another group and the files it writes drift from
+# splunk_group. A user the role creates has splunk_group as its primary
+# group, so this only checks an existing one, before anything is changed.
+- name: Check an existing user's primary group is splunk_group under the init script
+  vars:
+    splunk_user_entry: "{{ ansible_facts.getent_passwd[splunk_user] }}"
+    splunk_group_entry: "{{ ansible_facts.getent_group[splunk_group] }}"
+  ansible.builtin.assert:
+    that:
+      - splunk_group_entry is not none
+      - splunk_user_entry[2] == splunk_group_entry[1]
+    fail_msg: >-
+      With splunk_systemd_managed false, splunkd runs with splunk_user's
+      primary group, but existing user {{ splunk_user }}'s primary group is not
+      {{ splunk_group }}. Set splunk_group to that user's primary group, or
+      keep splunk_systemd_managed true (the systemd unit sets the group itself).
+    quiet: true
+  when:
+    - not splunk_systemd_managed | bool
+    - ansible_facts.getent_passwd[splunk_user] is not none
+
+- name: Ensure the forwarder's group exists
+  ansible.builtin.group:
+    name: "{{ splunk_group }}"
+    system: true
+
+- name: Create the forwarder's user
+  ansible.builtin.user:
+    name: "{{ splunk_user }}"
+    group: "{{ splunk_group }}"
+    system: true
+    home: /opt/splunkforwarder
+    create_home: false
+    shell: /usr/sbin/nologin
+  when: ansible_facts.getent_passwd[splunk_user] is none
+
+- name: Read the installed forwarder version
+  ansible.builtin.command: grep -oP '(?<=^VERSION=)\S+' /opt/splunkforwarder/etc/splunk.version
+  register: splunk_installed_version
+  changed_when: false
+  failed_when: splunk_installed_version.rc not in [0, 1, 2]
+
+- name: Set installed version facts
+  ansible.builtin.set_fact:
+    splunk_installed: "{{ splunk_installed_version.rc == 0 }}"
+    splunk_needs_install: >-
+      {{ splunk_installed_version.rc != 0
+      or splunk_installed_version.stdout != splunk_forwarder_version }}
+
+- name: Refuse to downgrade the forwarder
+  ansible.builtin.assert:
+    that: splunk_installed_version.stdout is version(splunk_forwarder_version, '<=')
+    fail_msg: >-
+      Installed forwarder {{ splunk_installed_version.stdout }} is newer than
+      splunk_forwarder_version {{ splunk_forwarder_version }}; not downgrading.
+    quiet: true
+  when: splunk_installed
+
+# Splunk's least-privileged setup has $SPLUNK_HOME owned by the account
+# splunkd runs as -- splunkd won't start unless it can write there, and both
+# the unit's ExecStartPre and the CLI chown it back -- so that account can
+# rewrite bin/. What matters is that root never runs that code, so the role
+# runs the splunk CLI as the forwarder's user (via runuser) and uses the
+# service manager to stop/start it. The exceptions are "enable/disable
+# boot-start", which write to /etc and need root; they run only while
+# installing, upgrading or changing the account, right after the .tgz has
+# been extracted.
+- name: Check for a systemd unit
+  ansible.builtin.stat:
+    path: /etc/systemd/system/SplunkForwarder.service
+  register: splunk_systemd_unit
+
+- name: Check for an init script
+  ansible.builtin.stat:
+    path: /etc/init.d/splunk
+  register: splunk_init_script
+
+# Which account boot-start runs splunkd as: the unit's User=/Group= lines
+# under systemd, or SPLUNK_OS_USER in splunk-launch.conf (which splunkd
+# setuid()s to) under the init script.
+- name: Read the account boot-start runs the forwarder as
+  ansible.builtin.command:
+    argv: "{{ ['grep', '-hE', '^(User|Group)=', '/etc/systemd/system/SplunkForwarder.service']
+      if splunk_systemd_managed | bool else
+      ['grep', '-h', '^SPLUNK_OS_USER=', '/opt/splunkforwarder/etc/splunk-launch.conf'] }}"
+  register: splunk_boot_start_account
+  changed_when: false
+  failed_when: splunk_boot_start_account.rc not in [0, 1, 2]
+
+# Boot-start is redone when installing or upgrading, and when the unit (or
+# init script) is missing, runs splunkd as another account (e.g. root, from an
+# older version of this role), or is a symlink: a first start as root sets up
+# boot-start on its own, writing the unit to /usr/lib/systemd/system and
+# symlinking it into /etc/systemd/system, which systemd refuses to enable
+# ("linked unit file") and "enable boot-start" refuses to overwrite (rc 4).
+- name: Decide whether to (re)install and redo boot-start
+  vars:
+    splunk_boot_start_stat: "{{ splunk_systemd_unit if splunk_systemd_managed | bool else splunk_init_script }}"
+  ansible.builtin.set_fact:
+    splunk_reconfigure: >-
+      {{ splunk_needs_install
+      or not splunk_boot_start_stat.stat.exists
+      or splunk_boot_start_stat.stat.islnk
+      or splunk_boot_start_account.stdout_lines != (
+        ['User=' ~ splunk_user, 'Group=' ~ splunk_group] if splunk_systemd_managed | bool
+        else ['SPLUNK_OS_USER=' ~ splunk_user]) }}
+
+- name: Stop, extract and hand over the forwarder
+  when: splunk_reconfigure
+  block:
+    # Downloaded before stopping anything, so a failed download leaves the
+    # running forwarder alone.
+    - name: Download the forwarder
+      ansible.builtin.get_url:
+        url: "{{ splunk_forwarder_url }}"
+        dest: "{{ splunk_forwarder_tgz_dest }}"
+        checksum: "{{ splunk_forwarder_checksum | default(omit, true) }}"
+        mode: "0644"
+      when: splunk_needs_install
+
+    - name: Stop the forwarder's systemd service
+      ansible.builtin.systemd_service:
+        name: SplunkForwarder
+        state: stopped
+      when: splunk_systemd_unit.stat.exists
+
+    - name: Stop the forwarder's init script service
+      ansible.builtin.service:
+        name: splunk
+        state: stopped
+      when: splunk_init_script.stat.exists
+
+    # Splunk only lets the account that owns $SPLUNK_HOME run its CLI, which
+    # differs from splunk_user when moving an install to a new account (e.g.
+    # off root). Running as the owner never raises privileges: root only runs
+    # this when root owns the code.
+    - name: Look up who owns the installed forwarder
+      ansible.builtin.stat:
+        path: /opt/splunkforwarder
+      register: splunk_home
+      when: splunk_installed
+
+    # Catches a splunkd started outside the service manager (e.g. by an
+    # interrupted earlier run). Exits 0 if it isn't running.
+    - name: Stop a forwarder running outside the service manager
+      ansible.builtin.command:
+        argv: [runuser, -u, "{{ splunk_home.stat.pw_name }}", --, /opt/splunkforwarder/bin/splunk, stop]
+      changed_when: false
+      when: splunk_installed
+
+    - name: Extract the forwarder into /opt
+      ansible.builtin.unarchive:
+        src: "{{ splunk_forwarder_tgz_dest }}"
+        dest: /opt
+        remote_src: true
+        owner: "{{ splunk_user }}"
+        group: "{{ splunk_group }}"
+      when: splunk_needs_install
+
+    # Removes the unit/init script, including Splunk's own symlinked unit.
+    # A no-op returning 0 if there is none.
+    - name: Remove the existing boot-start setup
+      ansible.builtin.command: /opt/splunkforwarder/bin/splunk disable boot-start
+      changed_when: true
+
+    # Per Splunk's docs, $SPLUNK_HOME must be owned by the account it runs as,
+    # and re-chowned whenever that account changes.
+    - name: Hand $SPLUNK_HOME to the forwarder's user
+      ansible.builtin.file:
+        path: /opt/splunkforwarder
+        owner: "{{ splunk_user }}"
+        group: "{{ splunk_group }}"
+        recurse: true
+
+    # The splunk CLI only runs as SPLUNK_OS_USER (the "bootstart user") once
+    # it is set, and "disable boot-start" leaves it in place, so an install
+    # moved to a new account (e.g. off root) still names the old one.
+    # "enable boot-start" sets it too, but the first start below runs before
+    # that. (A fresh install has no splunk-launch.conf until its first start,
+    # and doesn't need this.)
+    - name: Make the forwarder's user the one allowed to run splunk
+      ansible.builtin.lineinfile:
+        path: /opt/splunkforwarder/etc/splunk-launch.conf
+        regexp: '^\s*SPLUNK_OS_USER\s*='
+        line: "SPLUNK_OS_USER={{ splunk_user }}"
+        owner: "{{ splunk_user }}"
+        group: "{{ splunk_group }}"
+      when: splunk_installed
+
+  always:
+    - name: Remove the forwarder download
+      ansible.builtin.file:
+        path: "{{ splunk_forwarder_tgz_dest }}"
+        state: absent
+
+- name: Check the extracted forwarder is the target version
+  ansible.builtin.command: grep -oP '(?<=^VERSION=)\S+' /opt/splunkforwarder/etc/splunk.version
+  register: splunk_extracted_version
+  changed_when: false
+  failed_when: splunk_extracted_version.stdout != splunk_forwarder_version
+
+# Splunk reads user-seed.conf on first start, creates the admin account from it
+# (in etc/passwd) and deletes it, so the password never hits the command line.
+- name: Seed the admin password
+  ansible.builtin.copy:
+    dest: /opt/splunkforwarder/etc/system/local/user-seed.conf
+    content: |
+      [user_info]
+      USERNAME = admin
+      PASSWORD = {{ splunk_admin_password }}
+    owner: "{{ splunk_user }}"
+    group: "{{ splunk_group }}"
+    mode: "0600"
+    force: false
+  no_log: true
+  when: not splunk_installed
+
+- name: Point the forwarder at the deployment server
+  ansible.builtin.template:
+    src: deploymentclient.conf.j2
+    dest: /opt/splunkforwarder/etc/system/local/deploymentclient.conf
+    owner: "{{ splunk_user }}"
+    group: "{{ splunk_group }}"
+    mode: "0644"
+  notify: Restart Splunk forwarder
+
+- name: Set up the forwarder and enable it at boot
+  when: splunk_reconfigure
+  block:
+    # Per Splunk's install docs, the first start after a fresh install or
+    # upgrade accepts the license, runs first-time setup / migration and
+    # consumes user-seed.conf. It must come before "enable boot-start" (run on
+    # a never-started install, boot-start triggers first-time setup itself,
+    # which writes a unit and then fails because one exists), and can't be
+    # left to the service: its unit starts splunkd without --accept-license.
+    # As a non-root user it runs splunkd directly and doesn't try to set up
+    # boot-start itself.
+    - name: Start the forwarder to run first-time setup or migration
+      ansible.builtin.command:
+        argv:
+          - runuser
+          - -u
+          - "{{ splunk_user }}"
+          - --
+          - /opt/splunkforwarder/bin/splunk
+          - start
+          - --accept-license
+          - --answer-yes
+          - --no-prompt
+      changed_when: true
+
+    # splunkd must not be running when boot-start is enabled, or the service
+    # manager won't own the process it then tries to start.
+    - name: Stop the forwarder before handing it to the service manager
+      ansible.builtin.command:
+        argv: [runuser, -u, "{{ splunk_user }}", --, /opt/splunkforwarder/bin/splunk, stop]
+      changed_when: true
+
+    - name: Enable boot-start
+      ansible.builtin.command:
+        argv:
+          - /opt/splunkforwarder/bin/splunk
+          - enable
+          - boot-start
+          - -user
+          - "{{ splunk_user }}"
+          - -group
+          - "{{ splunk_group }}"
+          - -systemd-managed
+          - "{{ '1' if splunk_systemd_managed | bool else '0' }}"
+          - --accept-license
+          - --answer-yes
+          - --no-prompt
+      changed_when: true
+
+    - name: Reload systemd to pick up the new unit
+      ansible.builtin.systemd_service:
+        daemon_reload: true
+      when: splunk_systemd_managed | bool
+
+- name: Ensure the forwarder service is running and enabled
+  ansible.builtin.service:
+    name: "{{ 'SplunkForwarder' if splunk_systemd_managed | bool else 'splunk' }}"
+    state: started
+    enabled: true
+
+- name: Check the running forwarder reports the target version
+  ansible.builtin.command:
+    argv: [runuser, -u, "{{ splunk_user }}", --, /opt/splunkforwarder/bin/splunk, version]
+  register: splunk_running_version
+  changed_when: false
+  failed_when: >-
+    splunk_running_version.rc != 0
+    or ('Splunk Universal Forwarder ' ~ splunk_forwarder_version ~ ' ')
+    not in splunk_running_version.stdout

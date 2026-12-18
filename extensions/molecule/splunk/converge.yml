@@ -1,0 +1,17 @@
+---
+# Never point the test at a real deployment server: the container would
+# register with it and could be pushed a real outputs.conf. .invalid is
+# reserved (RFC 2606) and never resolves, so the forwarder installs and runs
+# but phones home nowhere. splunk_user, splunk_group and
+# splunk_systemd_managed come from molecule.yml's host_vars where a platform
+# doesn't use the defaults.
+- name: Converge
+  hosts: all
+  become: true
+  tasks:
+    - name: Include ctsc.sys.splunk
+      ansible.builtin.include_role:
+        name: ctsc.sys.splunk
+      vars:
+        splunk_admin_password: molecule-test-password
+        splunk_deployment_server: deploy.invalid:8089
