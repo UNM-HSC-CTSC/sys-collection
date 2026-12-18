@@ -1,0 +1,34 @@
+---
+# Switch each host to the other service manager, check it runs there, then
+# switch it back, so both directions are exercised on every platform
+# (including the init-script host with its existing user and custom names).
+- name: Side effect
+  hosts: all
+  become: true
+  tasks:
+    # Captured as a fact: the role's own splunk_systemd_managed is overridden
+    # below, and an override that referred back to it would recurse.
+    - name: Record each host's configured service manager
+      ansible.builtin.set_fact:
+        splunk_test_systemd: "{{ splunk_systemd_managed | default(true) | bool }}"
+
+    - name: Switch to the other service manager
+      ansible.builtin.include_role:
+        name: ctsc.sys.splunk
+      vars:
+        splunk_admin_password: molecule-test-password
+        splunk_deployment_server: deploy.invalid:8089
+        splunk_systemd_managed: "{{ not splunk_test_systemd }}"
+
+    - name: Check the forwarder after switching
+      ansible.builtin.include_tasks: tasks/check.yml
+      vars:
+        splunk_check_systemd: "{{ not splunk_test_systemd }}"
+
+    - name: Switch back
+      ansible.builtin.include_role:
+        name: ctsc.sys.splunk
+      vars:
+        splunk_admin_password: molecule-test-password
+        splunk_deployment_server: deploy.invalid:8089
+        splunk_systemd_managed: "{{ splunk_test_systemd }}"

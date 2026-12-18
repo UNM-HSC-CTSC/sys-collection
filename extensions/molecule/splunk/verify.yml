@@ -3,75 +3,55 @@
   hosts: all
   become: true
   tasks:
-    - name: Gather service facts
-      ansible.builtin.service_facts:
+    - name: Check the forwarder
+      ansible.builtin.include_tasks: tasks/check.yml
+      vars:
+        splunk_check_systemd: "{{ splunk_systemd_managed | default(true) }}"
 
-    - name: Verify the SplunkForwarder service is running and enabled
+    - name: Check the user was left as the site provisioned it
+      ansible.builtin.getent:
+        database: passwd
+        key: svcsplunk
+      when: inventory_hostname == 'ubuntu2404-initd'
+
+    - name: Assert the existing user's home and shell are unchanged
       ansible.builtin.assert:
         that:
-          - ansible_facts.services['SplunkForwarder.service'].state == 'running'
-          - ansible_facts.services['SplunkForwarder.service'].status == 'enabled'
-        fail_msg: "SplunkForwarder.service is not running/enabled:\n{{ ansible_facts.services['SplunkForwarder.service'] }}"
+          - ansible_facts.getent_passwd.svcsplunk[4] == '/home/svcsplunk'
+          - ansible_facts.getent_passwd.svcsplunk[5] == '/bin/bash'
+        fail_msg: "svcsplunk was changed: {{ ansible_facts.getent_passwd.svcsplunk }}"
+      when: inventory_hostname == 'ubuntu2404-initd'
 
-    - name: Read the account splunkd runs as
-      ansible.builtin.command: ps -C splunkd -o user:32=,group:32=
-      register: splunk_procs
-      changed_when: false
+# Under the init script splunkd keeps splunk_user's primary group, so the
+# role must refuse an existing user whose primary group isn't splunk_group,
+# before it changes anything (here: before creating the missing group).
+- name: Verify the init script refuses a splunk_group that isn't the user's primary group
+  hosts: ubuntu2404-initd
+  become: true
+  tasks:
+    - name: Run the role with a splunk_group that isn't svcsplunk's primary group
+      block:
+        - name: Include ctsc.sys.splunk
+          ansible.builtin.include_role:
+            name: ctsc.sys.splunk
+          vars:
+            splunk_admin_password: molecule-test-password
+            splunk_deployment_server: deploy.invalid:8089
+            splunk_group: splunk-not-primary
 
-    - name: Assert splunkd runs as splunkfwd, not root
-      ansible.builtin.assert:
-        that:
-          - splunk_procs.stdout_lines | length > 0
-          - splunk_procs.stdout_lines | map('split') | map('join', ':') | unique == ['splunkfwd:splunkfwd']
-        fail_msg: "splunkd processes are not all splunkfwd:splunkfwd:\n{{ splunk_procs.stdout }}"
+        - name: Fail, as the role should have
+          ansible.builtin.fail:
+            msg: The role accepted a splunk_group that isn't svcsplunk's primary group.
+      rescue:
+        - name: Look up the group the role was given
+          ansible.builtin.getent:
+            database: group
+            key: splunk-not-primary
+            fail_key: false
 
-    - name: Check ownership of $SPLUNK_HOME
-      ansible.builtin.command: find /opt/splunkforwarder ( ! -user splunkfwd -o ! -group splunkfwd ) -print -quit
-      register: splunk_foreign_files
-      changed_when: false
-
-    - name: Assert all of $SPLUNK_HOME is owned by splunkfwd
-      ansible.builtin.assert:
-        that: splunk_foreign_files.stdout == ''
-        fail_msg: "Not owned by splunkfwd:splunkfwd: {{ splunk_foreign_files.stdout }}"
-
-    - name: Run splunk version
-      ansible.builtin.command: runuser -u splunkfwd -- /opt/splunkforwarder/bin/splunk version
-      register: splunk_version
-      changed_when: false
-
-    - name: Assert the forwarder reports the expected version
-      ansible.builtin.assert:
-        that: "'Splunk Universal Forwarder 10.0.9 ' in splunk_version.stdout"
-        fail_msg: "Unexpected splunk version output:\n{{ splunk_version.stdout }}"
-
-    - name: Read deploymentclient.conf
-      ansible.builtin.slurp:
-        src: /opt/splunkforwarder/etc/system/local/deploymentclient.conf
-      register: splunk_deploymentclient
-
-    - name: Assert the deployment server is configured
-      ansible.builtin.assert:
-        that: "'targetUri = deploy.invalid:8089' in (splunk_deploymentclient.content | b64decode)"
-        fail_msg: "deploymentclient.conf has no targetUri:\n{{ splunk_deploymentclient.content | b64decode }}"
-
-    - name: Check user-seed.conf and the download were cleaned up
-      ansible.builtin.stat:
-        path: "{{ item }}"
-      register: splunk_leftovers
-      loop:
-        - /opt/splunkforwarder/etc/system/local/user-seed.conf
-        - /tmp/splunkforwarder.tgz
-
-    - name: Assert nothing was left behind
-      ansible.builtin.assert:
-        that: not item.stat.exists
-        fail_msg: "{{ item.item }} was left behind"
-      loop: "{{ splunk_leftovers.results }}"
-      loop_control:
-        label: "{{ item.item }}"
-
-    - name: Check the admin password from user-seed.conf works
-      ansible.builtin.command: >-
-        runuser -u splunkfwd -- /opt/splunkforwarder/bin/splunk login -auth admin:molecule-test-password
-      changed_when: false
+        - name: Assert the role failed at the primary-group check, before creating the group
+          ansible.builtin.assert:
+            that:
+              - ansible_failed_task.name is search('primary group is splunk_group')
+              - ansible_facts.getent_group['splunk-not-primary'] is none
+            fail_msg: "Failed at {{ ansible_failed_task.name }} instead: {{ ansible_failed_result.msg | default('') }}"

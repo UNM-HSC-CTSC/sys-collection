@@ -1,4 +1,14 @@
 ---
+# Each platform starts from a different state, set up by prepare.yml and the
+# host_vars below:
+#   ubuntu2204, ubuntu2404  fresh host, role defaults (splunkfwd, systemd)
+#   ubuntu2404-initd        existing svcsplunk user (primary group
+#                           splunkers), custom names, init script
+#   ubuntu2204-upgrade      root-owned 9.4.3 install under systemd, as the
+#                           role's pre-non-root version left hosts; converge
+#                           moves it to splunkfwd and upgrades it at once
+# side_effect.yml then switches every host to the other service manager,
+# checks it and switches back, and verify.yml checks the final state.
 driver:
   name: docker
 platforms:
@@ -24,14 +34,44 @@ platforms:
     cgroupns_mode: host
     volumes:
       - /sys/fs/cgroup:/sys/fs/cgroup:rw
+  - name: ubuntu2404-initd
+    image: ansible-sys-splunk-test-2404
+    dockerfile: ../Dockerfile
+    pre_build_image: false
+    buildargs:
+      UBUNTU_VERSION: "24.04"
+    command: /lib/systemd/systemd
+    privileged: true
+    cgroupns_mode: host
+    volumes:
+      - /sys/fs/cgroup:/sys/fs/cgroup:rw
+  - name: ubuntu2204-upgrade
+    image: ansible-sys-splunk-test-2204
+    dockerfile: ../Dockerfile
+    pre_build_image: false
+    buildargs:
+      UBUNTU_VERSION: "22.04"
+    command: /lib/systemd/systemd
+    privileged: true
+    cgroupns_mode: host
+    volumes:
+      - /sys/fs/cgroup:/sys/fs/cgroup:rw
 provisioner:
   name: ansible
+  inventory:
+    host_vars:
+      ubuntu2404-initd:
+        splunk_user: svcsplunk
+        splunk_group: splunkers
+        splunk_systemd_managed: false
 scenario:
   test_sequence:
     - destroy
     - syntax
     - create
+    - prepare
     - converge
     - idempotence
+    - side_effect
     - verify
     - destroy

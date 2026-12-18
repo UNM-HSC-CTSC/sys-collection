@@ -86,9 +86,23 @@ sudo tail /opt/splunkforwarder/var/log/splunk/splunkd.log  # look for DC:Phoneho
 
 The molecule scenario sets `splunk_deployment_server` to `deploy.invalid:8089`
 (a reserved name that never resolves), so it never registers with a real
-deployment server or gets pushed a real `outputs.conf`. It checks the install, service, version,
-config, admin password and that splunkd runs as `splunkfwd`, but not that data is forwarded. It downloads the
-forwarder from `download.splunk.com`.
+deployment server or gets pushed a real `outputs.conf`. Its platforms start
+from different states:
+
+- `ubuntu2204`, `ubuntu2404`: a fresh install with the defaults.
+- `ubuntu2404-initd`: an existing `svcsplunk` user with its own home and
+  shell, custom `splunk_user`/`splunk_group`, and the init script. It also
+  checks that the role refuses a `splunk_group` that isn't that user's primary
+  group, before changing anything.
+- `ubuntu2204-upgrade`: a root-owned 9.4.3 install, as the role left hosts
+  before splunkd ran as a non-root user, which converge moves to `splunkfwd`
+  and upgrades in the same run.
+
+The side effect switches every host to the other service manager, checks
+it and switches back. Each check covers the service and boot-start setup,
+version, config, admin password, ownership of `/opt/splunkforwarder` and the
+account splunkd runs as, but not that data is forwarded. It downloads the
+forwarders from `download.splunk.com`.
 
 ```shell
 molecule test -s splunk

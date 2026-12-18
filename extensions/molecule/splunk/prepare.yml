@@ -1,0 +1,87 @@
+---
+# An account the site already provisions, with its own home and shell, which
+# the role must use as it is.
+- name: Prepare an existing forwarder user
+  hosts: ubuntu2404-initd
+  become: true
+  tasks:
+    - name: Create the existing group
+      ansible.builtin.group:
+        name: splunkers
+
+    - name: Create the existing user
+      ansible.builtin.user:
+        name: svcsplunk
+        group: splunkers
+        home: /home/svcsplunk
+        shell: /bin/bash
+
+# The same steps as the role before it ran splunkd as a non-root user
+# (commit 5acddc3): extracted as root, first-started as root and booted by a
+# systemd unit with User=root. Converge then has to move it to splunkfwd and
+# upgrade it to splunk_forwarder_version in the same run. The password is the
+# one converge uses, which an existing install keeps.
+- name: Prepare a root-owned 9.4.3 forwarder
+  hosts: ubuntu2204-upgrade
+  become: true
+  vars:
+    splunk_old_version: "9.4.3"
+    splunk_old_build: "237ebbd22314"
+  tasks:
+    - name: Download the old forwarder
+      ansible.builtin.get_url:
+        url: >-
+          https://download.splunk.com/products/universalforwarder/releases/{{
+          splunk_old_version }}/linux/splunkforwarder-{{ splunk_old_version
+          }}-{{ splunk_old_build }}-linux-amd64.tgz
+        dest: /tmp/splunkforwarder-old.tgz
+        mode: "0644"
+
+    - name: Extract the old forwarder as root
+      ansible.builtin.unarchive:
+        src: /tmp/splunkforwarder-old.tgz
+        dest: /opt
+        remote_src: true
+        owner: root
+        group: root
+
+    - name: Remove the old forwarder download
+      ansible.builtin.file:
+        path: /tmp/splunkforwarder-old.tgz
+        state: absent
+
+    - name: Seed the admin password
+      ansible.builtin.copy:
+        dest: /opt/splunkforwarder/etc/system/local/user-seed.conf
+        content: |
+          [user_info]
+          USERNAME = admin
+          PASSWORD = molecule-test-password
+        owner: root
+        group: root
+        mode: "0600"
+
+    - name: First-start the old forwarder as root
+      ansible.builtin.command: /opt/splunkforwarder/bin/splunk start --accept-license --answer-yes --no-prompt
+      changed_when: true
+
+    - name: Stop it before handing it to systemd
+      ansible.builtin.command: /opt/splunkforwarder/bin/splunk stop
+      changed_when: true
+
+    - name: Remove any boot-start setup the first start made
+      ansible.builtin.command: /opt/splunkforwarder/bin/splunk disable boot-start
+      changed_when: true
+
+    - name: Enable boot-start as root
+      ansible.builtin.command: >-
+        /opt/splunkforwarder/bin/splunk enable boot-start -user root
+        -systemd-managed 1 --accept-license --answer-yes --no-prompt
+      changed_when: true
+
+    - name: Start the old forwarder under systemd
+      ansible.builtin.systemd_service:
+        name: SplunkForwarder
+        state: started
+        enabled: true
+        daemon_reload: true
