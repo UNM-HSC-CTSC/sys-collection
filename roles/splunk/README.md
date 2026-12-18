@@ -42,6 +42,9 @@ pushes to it, become root. The role itself only runs `splunk` as root for
 `enable`/`disable boot-start` while installing, upgrading or changing
 `splunk_user`/`splunk_group`. With `splunk_systemd_managed: false`, the init
 script runs `splunk` as root at every boot, so prefer the systemd default.
+It also has no way to set splunkd's group: splunkd runs with `splunk_user`'s
+primary group, so if `splunk_user` already exists its primary group must be
+`splunk_group`, and the role fails before changing anything if it isn't.
 
 To check a forwarder by hand:
 

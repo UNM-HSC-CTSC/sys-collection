@@ -22,16 +22,46 @@
 # group/user is left as it is (the group module changes nothing on a group
 # that exists, and the user is only created if missing), so sites that
 # already provision the account keep their own settings for it.
-- name: Ensure the forwarder's group exists
-  ansible.builtin.group:
-    name: "{{ splunk_group }}"
-    system: true
-
 - name: Look up the forwarder's user
   ansible.builtin.getent:
     database: passwd
     key: "{{ splunk_user }}"
     fail_key: false
+
+- name: Look up the forwarder's group
+  ansible.builtin.getent:
+    database: group
+    key: "{{ splunk_group }}"
+    fail_key: false
+
+# Under the init script, splunkd setuid()s to SPLUNK_OS_USER and keeps that
+# user's primary group: there is no equivalent of the unit's Group=. So
+# splunk_group only takes effect if it is the user's primary group; otherwise
+# splunkd runs as another group and the files it writes drift from
+# splunk_group. A user the role creates has splunk_group as its primary
+# group, so this only checks an existing one, before anything is changed.
+- name: Check an existing user's primary group is splunk_group under the init script
+  vars:
+    splunk_user_entry: "{{ ansible_facts.getent_passwd[splunk_user] }}"
+    splunk_group_entry: "{{ ansible_facts.getent_group[splunk_group] }}"
+  ansible.builtin.assert:
+    that:
+      - splunk_group_entry is not none
+      - splunk_user_entry[2] == splunk_group_entry[1]
+    fail_msg: >-
+      With splunk_systemd_managed false, splunkd runs with splunk_user's
+      primary group, but existing user {{ splunk_user }}'s primary group is not
+      {{ splunk_group }}. Set splunk_group to that user's primary group, or
+      keep splunk_systemd_managed true (the systemd unit sets the group itself).
+    quiet: true
+  when:
+    - not splunk_systemd_managed | bool
+    - ansible_facts.getent_passwd[splunk_user] is not none
+
+- name: Ensure the forwarder's group exists
+  ansible.builtin.group:
+    name: "{{ splunk_group }}"
+    system: true
 
 - name: Create the forwarder's user
   ansible.builtin.user:

@@ -46,5 +46,7 @@ splunk_group: splunkfwd
 # than a SysV init script (/etc/init.d/splunk). Changing it on an existing
 # install switches it over. The init script runs the splunk CLI as root at
 # every boot (splunkd then drops to splunk_user), so keep the systemd default
-# unless the host has no systemd.
+# unless the host has no systemd. Under the init script splunkd runs with
+# splunk_user's primary group, so an existing splunk_user's primary group
+# must be splunk_group (the role checks this before changing anything).
 splunk_systemd_managed: true
